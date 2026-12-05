@@ -19,8 +19,9 @@ import cpw.mods.fml.common.Loader;
  * <ul>
  * <li>{@code journeymap.client.io.FileHandler.getJMWorldDir(Minecraft)} — current world's cache
  * directory</li>
- * <li>{@code RegionImageSet.getHolder(...)} → `ImageHolder.getTexture()` → `TextureImpl.setImage(...)} —
- * refresh just one changed tile's live texture (gated: only while JM is idle on that tile)</li>
+ * <li>{@code RegionImageSet.getHolder(...)} → {@code ImageHolder.partialImageUpdate(...)} /
+ * {@code finishPartialImageUpdates()} — merge a changed tile into JM's live image under its write
+ * lock (falls back to {@code TextureImpl.setImage(...)})</li>
  * <li>{@code journeymap.client.waypoint.WaypointStore.instance().reset()} — force JM to re-scan
  * the waypoints directory</li>
  * </ul>
@@ -44,6 +45,10 @@ public final class JmBridge {
     private static Method getHolder;
     private static Method holderGetTexture;
     private static Method textureSetImage;
+    /** Package-private in JourneyMap; null when unavailable (refreshTile then falls back to setImage). */
+    private static Method holderPartialImageUpdate;
+    private static Method holderFinishPartialImageUpdates;
+    private static Method textureGetImage;
 
     private static long lastWaypointReset;
 
@@ -119,6 +124,22 @@ public final class JmBridge {
             JourneySync.LOG.error("JourneyMap targeted tile refresh unavailable", t);
         }
         try {
+            // Package-private accessors used by JM's own chunk renderer. Running the update
+            // through them takes JM's writeLock, so a synced tile lands in its master image
+            // instead of racing the next flush.
+            Class<?> holderClass = Class.forName("journeymap.client.model.ImageHolder");
+            holderPartialImageUpdate = holderClass
+                .getDeclaredMethod("partialImageUpdate", java.awt.image.BufferedImage.class, int.class, int.class);
+            holderPartialImageUpdate.setAccessible(true);
+            holderFinishPartialImageUpdates = holderClass.getDeclaredMethod("finishPartialImageUpdates");
+            holderFinishPartialImageUpdates.setAccessible(true);
+            textureGetImage = Class.forName("journeymap.client.render.texture.TextureImpl")
+                .getMethod("getImage");
+        } catch (Throwable t) {
+            JourneySync.LOG
+                .error("JourneyMap ImageHolder partial-update integration unavailable; using setImage fallback", t);
+        }
+        try {
             Class<?> jmClientClass = Class.forName("journeymap.client.JourneymapClient");
             jmClient = jmClientClass.getMethod("getInstance")
                 .invoke(null);
@@ -184,14 +205,19 @@ public final class JmBridge {
     }
 
     /**
-     * Update a single tile's GL texture from freshly applied bytes, for surface (day/night) and
+     * Update a single tile's live image from freshly applied bytes, for surface (day/night) and
      * cave (vSlice) layers alike: the tile's kind is the directory name, which is exactly
      * {@code Integer.toString(vSlice)} for underground map types (RegionImageHandler.getImageDir).
-     * Only meaningful while JM is idle on this tile: a push under a live JM render is overwritten
-     * by its next texture update from its own master image, and refreshing a tile JM is not
-     * rendering is unnecessary anyway (its image cache expires within ~15s and re-reads the file).
-     * There is deliberately no full-cache-clear fallback: it expires every viewed tile at once,
-     * makes JM re-render them from stale in-memory regions, and visibly flickers.
+     *
+     * <p>
+     * When JM's package-private {@code ImageHolder.partialImageUpdate}/{@code finishPartialImageUpdates}
+     * are available, the server's new pixels are merged into JM's own master image under its write
+     * lock - the same path its chunk renderer uses - so this is safe even while JM is actively
+     * rendering the tile: the next flush persists the merged image instead of overwriting it. Only
+     * pixels the master lacks are drawn (source-over with a transparent patch), so the update can
+     * never replace newer local rendering. Falls back to {@code TextureImpl.setImage} when the
+     * partial-update methods are unavailable.
+     * </p>
      */
     public static boolean refreshTile(File worldDir, com.donkeytt.journeysync.data.TileKey key, byte[] png) {
         resolve();
@@ -213,11 +239,27 @@ public final class JmBridge {
             if (texture == null) {
                 return true; // no live texture; next draw builds from the file we wrote
             }
-            java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
-            if (img == null) {
+            java.awt.image.BufferedImage incoming = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
+            if (incoming == null) {
                 return false;
             }
-            textureSetImage.invoke(texture, img, true);
+            if (holderPartialImageUpdate == null || holderFinishPartialImageUpdates == null
+                || textureGetImage == null) {
+                textureSetImage.invoke(texture, incoming, true);
+                return true;
+            }
+            java.awt.image.BufferedImage master = (java.awt.image.BufferedImage) textureGetImage.invoke(texture);
+            if (master == null || master.getWidth() != incoming.getWidth()
+                || master.getHeight() != incoming.getHeight()) {
+                // No usable master to merge into; replace the whole image as before.
+                textureSetImage.invoke(texture, incoming, true);
+                return true;
+            }
+            java.awt.image.BufferedImage patch = coveragePatch(master, incoming);
+            if (patch != null) {
+                holderPartialImageUpdate.invoke(holder, patch, Integer.valueOf(0), Integer.valueOf(0));
+                holderFinishPartialImageUpdates.invoke(holder);
+            }
             return true;
         } catch (Throwable t) {
             if (ConfigDebugOnce.log("tilerefresh")) {
@@ -225,6 +267,38 @@ public final class JmBridge {
             }
             return false;
         }
+    }
+
+    /**
+     * A transparent image holding only the pixels {@code incoming} has and the live master lacks.
+     * Drawing it source-over adds coverage without touching pixels this client already rendered
+     * (which may be newer than the server's copy and not uploaded yet). Returns null when the
+     * master already covers everything the server sent.
+     */
+    private static java.awt.image.BufferedImage coveragePatch(java.awt.image.BufferedImage master,
+        java.awt.image.BufferedImage incoming) {
+        int width = incoming.getWidth();
+        int height = incoming.getHeight();
+        int[] in = incoming.getRGB(0, 0, width, height, null, 0, width);
+        int[] base = master.getRGB(0, 0, width, height, null, 0, width);
+        int[] add = new int[in.length];
+        boolean any = false;
+        for (int i = 0; i < add.length; i++) {
+            // Unmapped tile pixels are transparent; only those may be filled in.
+            if ((in[i] >>> 24) != 0 && (base[i] >>> 24) == 0) {
+                add[i] = in[i];
+                any = true;
+            }
+        }
+        if (!any) {
+            return null;
+        }
+        java.awt.image.BufferedImage patch = new java.awt.image.BufferedImage(
+            width,
+            height,
+            java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        patch.setRGB(0, 0, width, height, add, 0, width);
+        return patch;
     }
 
     /**

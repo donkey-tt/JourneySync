@@ -85,10 +85,11 @@ public class ClientSyncManager {
     private static final long HELLO_TIMEOUT_MILLIS = 10_000;
 
     /**
-     * A tile JourneyMap wrote more recently than this is considered actively owned by it; both
-     * restores into it and targeted texture pushes are deferred (see {@link #enqueueRestore} and
-     * {@link #applyInboundTile}). Must exceed JM's ~31s re-render cadence so a continuously
-     * re-rendered tile stays deferred for the whole episode.
+     * A tile JourneyMap wrote more recently than this is considered actively owned by it, so a
+     * file-level restore into it is deferred (see {@link #enqueueRestore}). Live image updates are
+     * not gated any more: they go through JM's own partial-image path under its write lock. Must
+     * exceed JM's ~31s re-render cadence so a continuously re-rendered tile stays deferred for the
+     * whole episode.
      */
     private static final long LOCAL_WRITER_GRACE_MILLIS = 60_000;
 
@@ -531,7 +532,6 @@ public class ClientSyncManager {
      */
     private void applyInboundTile(TileKey key, byte[] data) throws IOException {
         String relPath = key.relPath();
-        boolean jmWriting = isJmWriting(relPath);
         jmTiles.writeAtomic(key, data);
         shadowStore.write(relPath, data);
         renderCache.accumulate(relPath, data); // an in-flight union upload must not lose these pixels
@@ -548,15 +548,13 @@ public class ClientSyncManager {
         }
         noteLocalTile(relPath, sha1, file.lastModified(), file.length());
         state.syncedTiles.put(relPath, new ClientState.TileState(sha1, file.lastModified(), file.length()));
-        // Targeted display refresh, only while JourneyMap is NOT actively rendering this tile:
-        // a texture push under a live JM render is futile (its next update overwrites the texture
-        // from its own master image) and was part of the visible flicker. There is deliberately
-        // NO full-cache-clear fallback anymore - that storm re-renders every displayed region
-        // from stale masters and was the black flash. Idle tiles pick the new file up through
-        // JM's own image-cache expiry within ~15s even without a push.
-        if (!jmWriting) {
-            JmBridge.refreshTile(jmDir, key, data);
-        }
+        // Merge the received pixels into JM's live image under its own write lock. The partial
+        // update only adds coverage the master lacks, so it is safe while JM is actively rendering
+        // the tile; its next flush persists the merged image. The old "JM is writing, skip the
+        // push" gate made updates invisible for tiles around the player, whose minimap/map keep
+        // them active indefinitely. There is deliberately no full-cache-clear fallback: that storm
+        // re-renders every displayed region from stale masters and visibly flickers.
+        JmBridge.refreshTile(jmDir, key, data);
         markStateDirty();
     }
 
