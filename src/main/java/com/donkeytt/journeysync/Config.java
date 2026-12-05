@@ -16,7 +16,10 @@ public class Config {
     public static boolean uploadEnabled = true;
     public static boolean downloadEnabled = true;
     public static boolean logDebug = false;
-    /** Group map/waypoint sync by GTNHLib team instead of server-wide. */
+    /**
+     * Group map/waypoint sync by GTNHLib team instead of server-wide. GTNHLib's login handler gives every teamless
+     * player a personal team, so players must join the same team to share anything.
+     */
     public static boolean syncByTeam = true;
     /** JourneyMap death waypoints ({@code type="Death"}) stay private to the player. */
     public static boolean shareDeathWaypoints = false;
@@ -50,7 +53,8 @@ public class Config {
             CATEGORY_GENERAL,
             syncByTeam,
             "Group map/waypoint sync by GTNHLib team instead of server-wide (requires GTNHLib;"
-                + " players without a team only share with themselves)");
+                + " GTNHLib puts every teamless player in a personal team at login, so players must"
+                + " join the same /gtnhteam team to share)");
         shareDeathWaypoints = configuration.getBoolean(
             "shareDeathWaypoints",
             CATEGORY_GENERAL,

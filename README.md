@@ -34,7 +34,7 @@ waypoints through the server — so every player on a server shares one collecti
 | | |
 |---|---|
 | **Full sync on join** | Download everything the community has explored, then stay in sync in real time — bidirectional, incremental. |
-| **Team-scoped sync** | With [GTNHLib](https://github.com/GTNewHorizons/GTNHLib) installed, map tiles and waypoints sync per `/gtnhteam` team — teammates share a map, everyone else keeps their own on top of the global baseline. Disable with `syncByTeam=false`. |
+| **Team-scoped sync** | With [GTNHLib](https://github.com/GTNewHorizons/GTNHLib) installed, map tiles and waypoints sync per `/gtnhteam` team — teammates share a map, everyone else keeps their own on top of the global baseline. GTNHLib gives every player a personal team at login, so players must join the same team (invite + accept) to share. Disable with `syncByTeam=false`. |
 | **Monotone map** | Uploads carry the pixel union of every render seen this session, and the server merges pixel-wise too — the shared map only ever grows. A partial re-render (chunks unloaded) can never shrink it. |
 | **Resume where you left off** | Per-server sync state means reconnecting only transfers what actually changed. |
 | **Server-authoritative** | All data aggregated under `<world>/journeysync/`; identical content is deduped by SHA-1. |
@@ -105,7 +105,7 @@ Sync follows one lifecycle, repeated on every join:
 | `chunkSizeBytes` | `24576` | Network chunk payload size in bytes (4 KB–28 KB) |
 | `maxTileBytes` | `32 MiB` | Sanity limit for a single tile transfer |
 | `logDebug` | `false` | Verbose logging |
-| `syncByTeam` | `true` | Group map/waypoint sync by GTNHLib team instead of server-wide (players without a team only share with themselves) |
+| `syncByTeam` | `true` | Group map/waypoint sync by GTNHLib team instead of server-wide. GTNHLib auto-creates a personal team for every player on login, so nothing is shared until players join the same team via `/gtnhteam` |
 | `shareDeathWaypoints` | `false` | Share JourneyMap death waypoints (`type=Death`) with the sync scope; off keeps them private to the player |
 
 Death waypoints never sync by default — JourneyMap auto-creates them (`type: "Death"`), so the client filter skips them entirely and the server rejects stragglers. A waypoint previously shared by an older version is tombstoned once on the next scan.
@@ -116,9 +116,15 @@ When `syncByTeam=true` **and** [GTNHLib](https://github.com/GTNewHorizons/GTNHLi
 server, sync is scoped by `/gtnhteam` membership instead of being strictly server-wide:
 
 - Every player sees the **`global` scope** (the server baseline) plus their **own scope**:
-  `team:<id>` for team members, `solo:<uuid>` for teamless players.
-- **Uploads land in your own scope.** Teammates share tiles and waypoints live; a teamless
-  player's map stays private on top of the global baseline — exactly like having a one-player team.
+  `team:<id>` for team members, `solo:<uuid>` for players with no team at all.
+- **You must join a team to share.** GTNHLib's login handler calls
+  `TeamManager.getOrCreateTeam`, so every teamless player is put into an auto-created
+  `<name>'s Team` containing only themselves. With `syncByTeam=true` this makes the effective
+  default "everyone private": players share nothing until they are in the same team. Invite with
+  `/gtnhteam invite <player>` and have them run `/gtnhteam accept`.
+- **Uploads land in your own scope.** Teammates share tiles and waypoints live; a player alone
+  in their team's map stays private on top of the global baseline — exactly like having a
+  one-player team.
 - **Your scope wins on conflicts.** A tile or waypoint in your own scope shadows the global
   version (including deletions); you still pull every global tile your scope lacks.
 - **Joining a team migrates your personal waypoints** (the ones you created while teamless) into
@@ -200,8 +206,9 @@ serialized without touching the server main thread.
   区块卸载导致的局部重绘永远无法让共享地图缩水
 - **信标共享**：新建即共享可见；仅所有者或 OP 可删除，删除以墓碑版本传播
 - **团队同步（可选）**：服务端装有 GTNHLib 时按 `/gtnhteam` 队伍分组同步 ——
-  队友共享地图与信标，无队伍玩家在全球基线之上独享自己的范围
-  （`syncByTeam=false` 可关闭）；加入队伍时个人信标自动迁入队伍存储
+  队友共享地图与信标，其余玩家各自独享（GTNHLib 登录时会给每个无队玩家自动创建
+  个人队伍，所以要先 `/gtnhteam invite` + `accept` 组队才会共享；`syncByTeam=false`
+  可关闭）；加入队伍时个人信标自动迁入队伍存储
 - **断点续传**：按服务器记录同步状态，重连只传变化部分
 - **服务端权威**：聚合存储在 `<world>/journeysync/`；SHA-1 内容哈希去重
 - **修复工具**：`/jsync rerender` 借 JourneyMap 自己的任务系统重渲染脚下区域，
