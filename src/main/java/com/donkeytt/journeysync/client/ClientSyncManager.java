@@ -65,12 +65,24 @@ public class ClientSyncManager {
     private enum Phase {
         DISCONNECTED,
         AWAIT_MANIFEST,
+        /**
+         * The server never answered the hello within {@link #HELLO_TIMEOUT_MILLIS}: it doesn't have JourneySync. A
+         * late answer still starts syncing (the worker keeps polling events in this phase).
+         */
+        NO_SERVER_MOD,
         DIFFING,
         TRANSFERRING,
         WATCHING
     }
 
     private static final long STATE_FLUSH_MILLIS = 2_000;
+
+    /**
+     * A server with JourneySync answers the hello at once; without an answer by then, assume it doesn't have the mod.
+     * Measured from the hello send (not from connect) so a slow login never trips it. Do not treat this as a
+     * disconnect: the server may still be slow, and a late ack resumes the normal flow.
+     */
+    private static final long HELLO_TIMEOUT_MILLIS = 10_000;
 
     /**
      * A tile JourneyMap wrote more recently than this is considered actively owned by it; both
@@ -85,6 +97,11 @@ public class ClientSyncManager {
     private volatile boolean paused;
     private String serverId = "unknown";
     private volatile boolean helloSent;
+    /**
+     * When the hello was sent (0 = not yet), read by the worker to time out a server without the mod. Written by the
+     * client thread before the packet leaves, so the worker can never time out against a stale value.
+     */
+    private volatile long helloSentAt;
 
     // --- worker ---
     private final BlockingQueue<Object> events = new LinkedBlockingQueue<Object>();
@@ -181,6 +198,7 @@ public class ClientSyncManager {
 
         serverId = computeServerId();
         helloSent = false;
+        helloSentAt = 0;
         File configDir = new File(Minecraft.getMinecraft().mcDataDir, "config/journeysync");
         stateFile = new File(configDir, "state-" + serverId + ".json");
         state = ClientState.load(stateFile);
@@ -257,6 +275,14 @@ public class ClientSyncManager {
 
         switch (phase) {
             case AWAIT_MANIFEST:
+                // The server answers the hello immediately; no ack by now means it doesn't have the mod. Keep polling
+                // events: a late HelloAck still moves us to DIFFING, so a slow server merely delays the sync.
+                if (helloSentAt != 0 && now - helloSentAt > HELLO_TIMEOUT_MILLIS) {
+                    phase = Phase.NO_SERVER_MOD;
+                    JourneySync.LOG
+                        .info("The server didn't answer the hello; it doesn't have JourneySync. Not syncing maps.");
+                    chatQueue.offer("journeysync.chat.no_server_mod");
+                }
                 break;
             case DIFFING:
                 if (serverManifest != null && ensureJmDir()) {
@@ -1090,6 +1116,8 @@ public class ClientSyncManager {
                 return;
             }
             helloSent = true;
+            // Before the send: the worker times AWAIT_MANIFEST against this, and the ack may already be queued.
+            helloSentAt = System.currentTimeMillis();
             PacketHandler.wrapper.sendToServer(new HelloPacket(JmBridge.isJourneyMapLoaded(), Tags.VERSION));
             JourneySync.LOG.info("Joined world, sent Hello (serverId={})", serverId);
         }
@@ -1167,6 +1195,9 @@ public class ClientSyncManager {
                 break;
             case AWAIT_MANIFEST:
                 statusKey = "journeysync.status.handshake";
+                break;
+            case NO_SERVER_MOD:
+                statusKey = "journeysync.status.no_server_mod";
                 break;
             case DIFFING:
                 statusKey = "journeysync.status.scanning";

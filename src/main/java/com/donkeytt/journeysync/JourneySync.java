@@ -14,7 +14,19 @@ import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 import cpw.mods.fml.common.event.FMLServerStoppingEvent;
 
-@Mod(modid = JourneySync.MODID, version = Tags.VERSION, name = "JourneySync", acceptedMinecraftVersions = "[1.7.10]")
+/**
+ * {@code acceptableRemoteVersions = "*"}: FML's default would reject any client whose mod list lacks JourneySync (the
+ * server checks the client's list with {@code Side.CLIENT}, and a missing entry fails), so players without the mod
+ * could not join at all. With "*" FML never refuses a connection and JourneySync's own hello/ack protocol decides
+ * whether the two sides sync. A client on a server without the mod gives up after a short hello timeout instead of
+ * waiting for a manifest forever.
+ */
+@Mod(
+    modid = JourneySync.MODID,
+    version = Tags.VERSION,
+    name = "JourneySync",
+    acceptedMinecraftVersions = "[1.7.10]",
+    acceptableRemoteVersions = "*")
 public class JourneySync {
 
     public static final String MODID = "journeysync";
