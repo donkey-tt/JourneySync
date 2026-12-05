@@ -48,7 +48,9 @@ dependencies {
     // Preferred coordinate on the GTNH maven: com.github.GTNewHorizons:GTNHLib:0.11.56:dev
     // While nexus.gtnewhorizons.com has a 525 outage we resolve the cached jitpack build
     // instead; rfg.deobf converts the obfuscated jar for compile + dev runtime use.
-    // Non-transitive on purpose: dev-runtime dependency list stays explicit.
-    devOnlyNonPublishable(rfg.deobf("com.github.GTNewHorizons:GTNHLib:0.11.56")) { transitive = false }
+    // Transitives are required: the dev jar's manifest declares
+    // TweakClass=org.spongepowered.asm.launch.MixinTweaker (and the POM pulls UniMixins),
+    // so without them runServer cannot launch - keep them enabled.
+    devOnlyNonPublishable(rfg.deobf("com.github.GTNewHorizons:GTNHLib:0.11.56"))
     //runtimeOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.7.69-GTNH:dev")
 }
