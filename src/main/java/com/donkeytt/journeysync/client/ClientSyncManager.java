@@ -93,6 +93,19 @@ public class ClientSyncManager {
      */
     private static final long LOCAL_WRITER_GRACE_MILLIS = 60_000;
 
+    /**
+     * How often to re-resolve JourneyMap's world folder. JourneyMap migrates the folder (renames it
+     * with the server's world id suffix and stops mapping) when JourneyMap Server's world id packet
+     * arrives, which can be after our first resolution - the watcher and every write must follow.
+     */
+    private static final long DIR_CHECK_MILLIS = 5_000;
+
+    /**
+     * Older cache folders of the same world can only be matched once JourneyMap knows the world id.
+     * The servers that send one do so right after login; retry this often until it arrives.
+     */
+    private static final long OLDER_MAPS_RETRY_MILLIS = 5_000;
+
     // --- connection state ---
     private volatile Phase phase = Phase.DISCONNECTED;
     private volatile boolean paused;
@@ -117,6 +130,13 @@ public class ClientSyncManager {
     private WaypointSync waypoints;
     private File jmDir;
     private TileFiles jmTiles;
+    private long lastDirCheck;
+    private long lastOlderMapsCheck;
+
+    // arguments for the older-maps chat line (worker -> client tick, like the progress counters)
+    private int olderMapsChatFolders;
+    private int olderMapsChatTiles;
+    private int olderMapsChatWaypoints;
 
     private final LocalTileIndex localTiles = new LocalTileIndex();
     private final Set<String> failedTiles = new HashSet<String>();
@@ -196,6 +216,8 @@ public class ClientSyncManager {
         pendingWaypointBlob = null;
         jmDir = null;
         jmTiles = null;
+        lastDirCheck = 0;
+        lastOlderMapsCheck = 0;
 
         serverId = computeServerId();
         helloSent = false;
@@ -287,6 +309,7 @@ public class ClientSyncManager {
                 break;
             case DIFFING:
                 if (serverManifest != null && ensureJmDir()) {
+                    maybeMergeOlderMaps(now, false);
                     scanLocal();
                     computeDiff();
                     phase = Phase.TRANSFERRING;
@@ -298,6 +321,7 @@ public class ClientSyncManager {
                 if (!ensureJmDir()) {
                     break;
                 }
+                maybeMergeOlderMaps(now, true);
                 if (pendingWaypointBlob != null) {
                     String blob = pendingWaypointBlob;
                     pendingWaypointBlob = null;
@@ -735,18 +759,114 @@ public class ClientSyncManager {
     // ------------------------------------------------------------------ local scanning
 
     private boolean ensureJmDir() {
+        long now = System.currentTimeMillis();
         if (jmTiles != null) {
+            // JourneyMap renames the cache folder when JourneyMap Server's world id arrives
+            // ("Command~Line" -> "Command~Line_<id>", in getJMWorldDir's own migration). Our
+            // watcher and every write would otherwise keep pointing at the moved-away path.
+            if (now - lastDirCheck >= DIR_CHECK_MILLIS) {
+                lastDirCheck = now;
+                followJmDir();
+            }
             return true;
         }
         File dir = JmBridge.getJMWorldDir();
         if (dir == null || !dir.isDirectory()) {
             return false;
         }
+        adoptJmDir(dir);
+        lastDirCheck = now;
+        JourneySync.LOG.info("JourneyMap cache directory: {}", dir);
+        return true;
+    }
+
+    /**
+     * Point the tile watcher, tile access and scan root at a (new) JourneyMap world folder. Sync
+     * state is keyed by relative tile path, so nothing else needs resetting; the caller rescans.
+     */
+    private void adoptJmDir(File dir) {
+        tileWatcher.stop();
         jmDir = dir;
         jmTiles = new TileFiles(dir);
         tileWatcher.start(dir);
-        JourneySync.LOG.info("JourneyMap cache directory: {}", dir);
-        return true;
+        localTiles.clear();
+    }
+
+    /**
+     * Follow JourneyMap when it moves this world's map to another folder. The common cause is
+     * JourneyMap Server's world id packet arriving shortly after login: JM migrates the legacy
+     * folder to the id-suffixed name and stops mapping for the restart. The move happens inside
+     * JM's own synchronized getJMWorldDir, so a fresh call returns the settled destination.
+     */
+    private void followJmDir() {
+        File dir = JmBridge.getJMWorldDir();
+        if (dir == null || !dir.isDirectory() || jmDir == null || sameDir(dir, jmDir)) {
+            return;
+        }
+        JourneySync.LOG.info("JourneyMap moved this world's map from {} to {}; following it", jmDir, dir);
+        adoptJmDir(dir);
+        scanLocal();
+    }
+
+    private static boolean sameDir(File a, File b) {
+        try {
+            return a.getCanonicalFile()
+                .equals(b.getCanonicalFile());
+        } catch (IOException e) {
+            return a.getAbsoluteFile()
+                .equals(b.getAbsoluteFile());
+        }
+    }
+
+    /**
+     * Fill the current JourneyMap folder from older folders JourneyMap made for the same server
+     * world under other server-list names (see {@link OlderMaps}). Needs JourneyMap's world id, which
+     * only servers running JourneyMap Server provide; retried until it arrives, merged once per
+     * world per server. Runs before the initial diff when possible, so the restored tiles count as
+     * local coverage right away; a late merge falls back to an incremental scan.
+     */
+    private void maybeMergeOlderMaps(long now, boolean rescan) {
+        if (!Config.mergeOlderMaps || state == null || jmDir == null) {
+            return;
+        }
+        if (now - lastOlderMapsCheck < OLDER_MAPS_RETRY_MILLIS) {
+            return;
+        }
+        lastOlderMapsCheck = now;
+        String worldId = JmBridge.getJMWorldId();
+        if (worldId == null || worldId.isEmpty()) {
+            return; // no world id: sibling folders cannot be attributed to this world
+        }
+        if (worldId.equals(state.olderMapsMergedWorldId)) {
+            return; // already merged for this world
+        }
+        state.olderMapsMergedWorldId = worldId;
+        markStateDirty();
+        List<File> older = OlderMaps.find(jmDir, worldId);
+        if (older.isEmpty()) {
+            return;
+        }
+        OlderMaps.Result result = OlderMaps.mergeAll(older, jmDir, (key, png) -> JmBridge.refreshTile(jmDir, key, png));
+        if (result.folders == 0) {
+            return; // every source folder failed; mergeAll logged the reasons
+        }
+        JourneySync.LOG.info(
+            "Merged {} older map folder(s) for this world: {} tile(s), {} waypoint(s)",
+            result.folders,
+            result.tiles,
+            result.waypoints);
+        if (result.waypoints > 0) {
+            needsWaypointReset = true;
+        }
+        if (result.tiles > 0) {
+            olderMapsChatFolders = result.folders;
+            olderMapsChatTiles = result.tiles;
+            olderMapsChatWaypoints = result.waypoints;
+            chatQueue.offer("journeysync.chat.older_maps");
+            if (rescan) {
+                incrementalScan();
+            }
+        }
     }
 
     /** Full scan: hash all tiles, reusing recorded hashes for unchanged files. */
@@ -1133,6 +1253,13 @@ public class ClientSyncManager {
                 } else if ("journeysync.chat.sync_progress".equals(chatKey)) {
                     mc.thePlayer.addChatMessage(
                         new ChatComponentTranslation(chatKey, downloaded, totalToDownload, uploaded, totalToUpload));
+                } else if ("journeysync.chat.older_maps".equals(chatKey)) {
+                    mc.thePlayer.addChatMessage(
+                        new ChatComponentTranslation(
+                            chatKey,
+                            olderMapsChatFolders,
+                            olderMapsChatTiles,
+                            olderMapsChatWaypoints));
                 } else {
                     mc.thePlayer.addChatMessage(new ChatComponentTranslation(chatKey));
                 }

@@ -115,4 +115,29 @@ public class PixelMergeTest {
         assertNull(PixelMerge.mergePng(png(a), "not a png".getBytes("UTF-8")));
         assertTrue(PixelMerge.mergePng(png(a), png(a)).length > 0);
     }
+
+    @Test
+    public void fillMissingKeepsBasePixelsAndAddsOnlyTransparentOnes() throws Exception {
+        BufferedImage base = image(16, 16);
+        base.setRGB(1, 1, 0xff000001);
+        BufferedImage filler = image(16, 16);
+        filler.setRGB(1, 1, 0xff0000aa); // conflicting: the base wins
+        filler.setRGB(5, 5, 0xff0000bb); // base is transparent: filled
+
+        int[] px = decode(PixelMerge.fillMissingPng(png(base), png(filler)));
+        assertEquals(0xff000001, px[1 + 1 * 16]);
+        assertEquals(0xff0000bb, px[5 + 5 * 16]);
+    }
+
+    @Test
+    public void fillMissingReturnsNullWhenNothingCanBeFilled() throws Exception {
+        BufferedImage base = image(16, 16);
+        base.setRGB(1, 1, 0xff000001);
+        assertNull(PixelMerge.fillMissingPng(png(base), png(image(16, 16))));
+    }
+
+    @Test
+    public void fillMissingDimensionMismatchReturnsNull() throws Exception {
+        assertNull(PixelMerge.fillMissingPng(png(image(16, 16)), png(image(8, 8))));
+    }
 }

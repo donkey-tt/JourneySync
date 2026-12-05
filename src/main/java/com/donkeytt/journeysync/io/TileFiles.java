@@ -56,7 +56,13 @@ public final class TileFiles {
      * Write tile bytes atomically: write to a temp sibling then move into place.
      */
     public void writeAtomic(TileKey key, byte[] data) throws IOException {
-        File target = resolve(key);
+        writeAtomic(resolve(key), data);
+    }
+
+    /**
+     * Atomic write for any file under a JourneyMap folder (tiles and waypoint JSON alike).
+     */
+    public static void writeAtomic(File target, byte[] data) throws IOException {
         File parent = target.getParentFile();
         if (!parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException("Cannot create directory: " + parent);

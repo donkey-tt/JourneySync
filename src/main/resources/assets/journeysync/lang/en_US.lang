@@ -10,6 +10,7 @@ journeysync.chat.version_mismatch=JourneySync: protocol version mismatch with se
 journeysync.chat.no_server_mod=JourneySync: the server doesn't have JourneySync, map sync disabled
 journeysync.chat.rerender_queued=JourneySync: region re-render queued (day + night)
 journeysync.chat.rerender_unavailable=JourneySync: region re-render unavailable (JourneyMap not loaded or task integration missing)
+journeysync.chat.older_maps=JourneySync: merged %d older map folder(s) for this world (%d tiles, %d waypoints)
 journeysync.status.offline=offline
 journeysync.status.handshake=handshaking
 journeysync.status.no_server_mod=server has no JourneySync

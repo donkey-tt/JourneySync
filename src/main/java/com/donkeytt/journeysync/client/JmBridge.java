@@ -24,6 +24,8 @@ import cpw.mods.fml.common.Loader;
  * lock (falls back to {@code TextureImpl.setImage(...)})</li>
  * <li>{@code journeymap.client.waypoint.WaypointStore.instance().reset()} — force JM to re-scan
  * the waypoints directory</li>
+ * <li>{@code JourneymapClient.getCurrentWorldId()} — the world id JourneyMap Server assigns, used
+ * for the cache folder name and for finding older folders of the same world</li>
  * </ul>
  */
 public final class JmBridge {
@@ -62,6 +64,7 @@ public final class JmBridge {
     private static Method isTaskManagerEnabled;
     private static Class<?> mapRegionTaskManagerClass;
     private static Method regionCoordFromChunkPos;
+    private static Method jmGetCurrentWorldId;
 
     private JmBridge() {}
 
@@ -161,6 +164,19 @@ public final class JmBridge {
             JourneySync.LOG
                 .error("JourneyMap region re-render integration unavailable; the rerender command is disabled", t);
         }
+        try {
+            // The world id JourneyMap Server sends. JM appends it to the cache folder name and
+            // migrates the folder when the packet arrives, which is why the folder must be
+            // re-resolved after join (see ClientSyncManager.ensureJmDir).
+            Class<?> jmClientClass = Class.forName("journeymap.client.JourneymapClient");
+            if (jmClient == null) {
+                jmClient = jmClientClass.getMethod("getInstance")
+                    .invoke(null);
+            }
+            jmGetCurrentWorldId = jmClientClass.getMethod("getCurrentWorldId");
+        } catch (Throwable t) {
+            JourneySync.LOG.error("JourneyMap world id integration unavailable; older map folders will not merge", t);
+        }
     }
 
     /**
@@ -202,6 +218,27 @@ public final class JmBridge {
             }
         }
         return best;
+    }
+
+    /**
+     * The world id JourneyMap Server sent for the current world, or null when the server didn't send
+     * one (most servers don't run JourneyMap Server). JM appends the id to the multiplayer cache
+     * folder name and migrates the folder when it arrives; JourneySync uses it both to follow that
+     * move and to find older folders of the same world.
+     */
+    public static String getJMWorldId() {
+        resolve();
+        if (jmGetCurrentWorldId == null || jmClient == null) {
+            return null;
+        }
+        try {
+            return (String) jmGetCurrentWorldId.invoke(jmClient);
+        } catch (Throwable t) {
+            if (ConfigDebugOnce.log("worldid")) {
+                JourneySync.LOG.error("Reading JourneymapClient.getCurrentWorldId failed", t);
+            }
+            return null;
+        }
     }
 
     /**

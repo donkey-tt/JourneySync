@@ -23,6 +23,11 @@ public class Config {
     public static boolean syncByTeam = true;
     /** JourneyMap death waypoints ({@code type="Death"}) stay private to the player. */
     public static boolean shareDeathWaypoints = false;
+    /**
+     * On join, fill the current JourneyMap world folder from older folders JourneyMap made for the
+     * same server world (renamed server entries), and copy waypoint files it lacks.
+     */
+    public static boolean mergeOlderMaps = true;
     // transfer
     /** 0 = unlimited */
     public static int rateLimitKBps = 0;
@@ -61,6 +66,13 @@ public class Config {
             shareDeathWaypoints,
             "Share JourneyMap death waypoints (type=Death) with the sync scope; false keeps them"
                 + " private to the player");
+        mergeOlderMaps = configuration.getBoolean(
+            "mergeOlderMaps",
+            CATEGORY_GENERAL,
+            mergeOlderMaps,
+            "On join, fill the current JourneyMap world folder from older folders JourneyMap made for"
+                + " the same server world (renamed server entries), and copy waypoint files it lacks"
+                + " (requires the server to run JourneyMap Server, which supplies the world id)");
         rateLimitKBps = configuration.getInt(
             "rateLimitKBps",
             CATEGORY_TRANSFER,

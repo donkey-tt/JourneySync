@@ -37,6 +37,7 @@ waypoints through the server — so every player on a server shares one collecti
 | **Team-scoped sync** | With [GTNHLib](https://github.com/GTNewHorizons/GTNHLib) installed, map tiles and waypoints sync per `/gtnhteam` team — teammates share a map, everyone else keeps their own on top of the global baseline. GTNHLib gives every player a personal team at login, so players must join the same team (invite + accept) to share. Disable with `syncByTeam=false`. |
 | **Monotone map** | Uploads carry the pixel union of every render seen this session, and the server merges pixel-wise too — the shared map only ever grows. A partial re-render (chunks unloaded) can never shrink it. |
 | **Resume where you left off** | Per-server sync state means reconnecting only transfers what actually changed. |
+| **Older maps recovered** | JourneyMap names its cache folder after the server-list entry, so renaming an entry starts an empty map. On join, JourneySync merges the older folders of the same world back in (fill-only, current map wins) and copies missing waypoints. |
 | **Server-authoritative** | All data aggregated under `<world>/journeysync/`; identical content is deduped by SHA-1. |
 | **Repair tool** | `/jsync rerender` re-renders the region you stand in through JourneyMap's own task system, healing damage from before this pipeline existed. |
 | **Graceful degradation** | No JourneyMap on the client? No JourneySync on the server? Nothing breaks — everyone just plays normally. |
@@ -82,6 +83,12 @@ Sync follows one lifecycle, repeated on every join:
   JourneySync watches that directory: anything new or changed is hashed, and the upload payload is
   the pixel union of every version seen this session merged with the current file. The server
   pixel-merges incoming uploads into its stored tile (union again) and broadcasts the result.
+- **World folder moves** — JourneyMap may rename its cache folder shortly after login (when
+  JourneyMap Server's world id arrives) or migrate legacy folders. JourneySync re-resolves the
+  folder periodically and follows the move, so the watcher and all writes stay on the live path.
+- **Older map folders** — if JourneyMap started a fresh folder because the server-list entry was
+  renamed, older folders of the same world are merged in before the first upload: current pixels
+  always win, older ones only fill transparency, and missing waypoint files are copied.
 - **Waypoints** — every waypoint JSON is mirrored server-side with an owner and a revision counter.
   Deletes are tombstones, so a client that was offline doesn't resurrect deleted waypoints on reconnect.
 - **Conflicts** — tiles never conflict: both sides merge pixel-wise, so coverage only grows.
@@ -107,6 +114,7 @@ Sync follows one lifecycle, repeated on every join:
 | `logDebug` | `false` | Verbose logging |
 | `syncByTeam` | `true` | Group map/waypoint sync by GTNHLib team instead of server-wide. GTNHLib auto-creates a personal team for every player on login, so nothing is shared until players join the same team via `/gtnhteam` |
 | `shareDeathWaypoints` | `false` | Share JourneyMap death waypoints (`type=Death`) with the sync scope; off keeps them private to the player |
+| `mergeOlderMaps` | `true` | On join, fill the current JourneyMap world folder from older folders made for the same world under other server-list names, and copy waypoints it lacks (needs JourneyMap Server for the world id) |
 
 Death waypoints never sync by default — JourneyMap auto-creates them (`type: "Death"`), so the client filter skips them entirely and the server rejects stragglers. A waypoint previously shared by an older version is tombstoned once on the next scan.
 
@@ -210,6 +218,8 @@ serialized without touching the server main thread.
   个人队伍，所以要先 `/gtnhteam invite` + `accept` 组队才会共享；`syncByTeam=false`
   可关闭）；加入队伍时个人信标自动迁入队伍存储
 - **断点续传**：按服务器记录同步状态，重连只传变化部分
+- **旧地图找回**：JourneyMap 按服务器列表条目命名缓存目录，改名条目会从空地图开始 ——
+  进服时自动合并同一世界的旧目录（只填透明像素，当前地图优先）并补齐缺失信标
 - **服务端权威**：聚合存储在 `<world>/journeysync/`；SHA-1 内容哈希去重
 - **修复工具**：`/jsync rerender` 借 JourneyMap 自己的任务系统重渲染脚下区域，
   治愈本管线之前留下的地图损伤（站在受损区域内执行，重绘只会增加覆盖）

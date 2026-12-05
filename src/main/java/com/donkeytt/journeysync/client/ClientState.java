@@ -39,6 +39,11 @@ public class ClientState {
     public Map<String, TileState> syncedTiles = new LinkedHashMap<String, TileState>();
     /** waypoint id -> last applied server revision */
     public Map<String, Long> waypointRevs = new LinkedHashMap<String, Long>();
+    /**
+     * World id whose older cache folders were already merged into the current JourneyMap folder,
+     * so the merge runs once per server world rather than on every join. Null = not merged yet.
+     */
+    public String olderMapsMergedWorldId;
 
     public static ClientState load(File file) {
         ClientState state = new ClientState();
